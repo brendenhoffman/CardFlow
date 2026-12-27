@@ -179,8 +179,10 @@ CREATE TABLE oauth_tokens (
 POST /auth/login                   -- returns JWT + sets refresh token cookie
 POST /auth/refresh                 -- rotate JWT using refresh token
 POST /auth/logout
-POST /auth/mfa/setup               -- generate TOTP secret for user
-POST /auth/mfa/verify              -- confirm TOTP code to activate MFA
+GET  /auth/me                      -- the signed-in user, including mfa_enabled
+POST /auth/mfa/setup               -- generate TOTP secret + QR code (nothing stored yet)
+POST /auth/mfa/verify              -- confirm password + TOTP code to activate MFA
+POST /auth/mfa/disable             -- confirm password + TOTP code to turn MFA off
 ```
 
 ### Users (admin only)

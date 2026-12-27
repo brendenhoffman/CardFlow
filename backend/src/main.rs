@@ -18,6 +18,22 @@ async fn main() -> anyhow::Result<()> {
     auth::init_jwt_secret(&database_url)?;
     let pool = db::init_pool(&database_url).await?;
 
+    // Recovery for a lost authenticator: `cardflow-backend reset-mfa <username>`.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => {}
+        ["reset-mfa", username] => {
+            let result = sqlx::query("UPDATE users SET totp_secret = NULL WHERE username = ?")
+                .bind(username)
+                .execute(&pool)
+                .await?;
+            anyhow::ensure!(result.rows_affected() > 0, "no user named {username:?}");
+            println!("MFA is now off for {username}");
+            return Ok(());
+        }
+        _ => anyhow::bail!("usage: cardflow-backend [reset-mfa <username>]"),
+    }
+
     let protected = Router::new()
         .merge(routes::auth::protected_router())
         .merge(routes::users::router())

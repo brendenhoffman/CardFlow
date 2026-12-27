@@ -163,13 +163,16 @@ fn build_totp(secret_bytes: Vec<u8>, username: &str) -> Result<TOTP, AppError> {
 
 /// Generates a fresh, unpersisted TOTP secret for enrollment. The caller must echo the
 /// returned secret back via `check_totp` in `/auth/mfa/verify` since nothing is stored
-/// until the code is confirmed.
-pub fn generate_totp_secret(username: &str) -> Result<(String, String), AppError> {
+/// until the code is confirmed. Returns (base32 secret, otpauth URL, base64 PNG QR code).
+pub fn generate_totp_secret(username: &str) -> Result<(String, String, String), AppError> {
     let secret_bytes = Secret::generate_secret()
         .to_bytes()
         .map_err(|e| AppError::Internal(format!("failed to generate totp secret: {e}")))?;
     let totp = build_totp(secret_bytes, username)?;
-    Ok((totp.get_secret_base32(), totp.get_url()))
+    let qr = totp
+        .get_qr_base64()
+        .map_err(|e| AppError::Internal(format!("failed to draw totp qr code: {e}")))?;
+    Ok((totp.get_secret_base32(), totp.get_url(), qr))
 }
 
 pub fn check_totp(secret_base32: &str, username: &str, code: &str) -> Result<bool, AppError> {
@@ -177,7 +180,9 @@ pub fn check_totp(secret_base32: &str, username: &str, code: &str) -> Result<boo
         .to_bytes()
         .map_err(|e| AppError::BadRequest(format!("invalid totp secret: {e}")))?;
     let totp = build_totp(secret_bytes, username)?;
-    totp.check_current(code)
+    // Authenticator apps show codes as "123 456"; accept them pasted that way.
+    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    totp.check_current(&code)
         .map_err(|e| AppError::Internal(format!("failed to check totp code: {e}")))
 }
 

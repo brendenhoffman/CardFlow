@@ -8,6 +8,7 @@
 		type ApiTokenView
 	} from '$lib/api';
 	import { sessionUser, sessionReady } from '$lib/stores';
+	import MfaSection from '$lib/components/MfaSection.svelte';
 	import RevealTokenModal from '$lib/components/RevealTokenModal.svelte';
 
 	let tokens: ApiTokenView[] = $state([]);
@@ -83,6 +84,8 @@
 			<a href="/" class="back-link">← Back to board</a>
 			<h1>Settings</h1>
 		</header>
+
+		<MfaSection />
 
 		<section class="tokens-section">
 			<h2>API tokens</h2>

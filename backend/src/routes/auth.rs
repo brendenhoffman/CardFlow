@@ -1,6 +1,6 @@
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use chrono::Utc;
@@ -14,10 +14,13 @@ use crate::auth::{
     REFRESH_TOKEN_TTL_DAYS,
 };
 use crate::errors::AppError;
-use crate::models::User;
+use crate::models::{User, UserView};
 use crate::routes::users::fetch_user;
 
 const REFRESH_COOKIE_NAME: &str = "refresh_token";
+/// The browser sees these routes under the proxy's `/api` prefix, so a path of
+/// `/auth` would never match and the cookie would never be sent back.
+const REFRESH_COOKIE_PATH: &str = "/";
 
 pub fn public_router() -> Router<SqlitePool> {
     Router::new()
@@ -28,8 +31,10 @@ pub fn public_router() -> Router<SqlitePool> {
 
 pub fn protected_router() -> Router<SqlitePool> {
     Router::new()
+        .route("/auth/me", get(me))
         .route("/auth/mfa/setup", post(mfa_setup))
         .route("/auth/mfa/verify", post(mfa_verify))
+        .route("/auth/mfa/disable", post(mfa_disable))
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,7 +138,7 @@ async fn logout(
     }
 
     let removal = Cookie::build((REFRESH_COOKIE_NAME, ""))
-        .path("/auth")
+        .path(REFRESH_COOKIE_PATH)
         .build();
     let jar = jar.remove(removal);
     Ok((jar, StatusCode::NO_CONTENT))
@@ -167,7 +172,7 @@ async fn issue_session(
         .http_only(true)
         .secure(cookie_secure())
         .same_site(SameSite::Strict)
-        .path("/auth")
+        .path(REFRESH_COOKIE_PATH)
         .max_age(time::Duration::days(REFRESH_TOKEN_TTL_DAYS))
         .build();
 
@@ -180,25 +185,47 @@ async fn issue_session(
     Ok((jar, response))
 }
 
+async fn me(
+    State(pool): State<SqlitePool>,
+    Extension(current): Extension<CurrentUser>,
+) -> Result<Json<UserView>, AppError> {
+    let user = fetch_user(&pool, &current.id).await?;
+    Ok(Json(user.into()))
+}
+
+/// Changing MFA needs the password as well as a bearer token, so a leaked API
+/// token can't lock the owner out or strip their second factor. A mismatch is a
+/// 400 rather than a 401, because the frontend treats a 401 as an expired session.
+fn confirm_password(user: &User, password: &str) -> Result<(), AppError> {
+    if !verify_password(password, &user.password_hash)? {
+        return Err(AppError::BadRequest("wrong password".into()));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize)]
 struct MfaSetupResponse {
     secret: String,
     otpauth_url: String,
+    /// PNG, base64-encoded.
+    qr_code: String,
 }
 
 async fn mfa_setup(
     Extension(current): Extension<CurrentUser>,
 ) -> Result<Json<MfaSetupResponse>, AppError> {
-    let (secret, otpauth_url) = generate_totp_secret(&current.username)?;
+    let (secret, otpauth_url, qr_code) = generate_totp_secret(&current.username)?;
     Ok(Json(MfaSetupResponse {
         secret,
         otpauth_url,
+        qr_code,
     }))
 }
 
 #[derive(Debug, Deserialize)]
 struct MfaVerifyRequest {
     secret: String,
+    password: String,
     code: String,
 }
 
@@ -207,13 +234,46 @@ async fn mfa_verify(
     Extension(current): Extension<CurrentUser>,
     Json(payload): Json<MfaVerifyRequest>,
 ) -> Result<StatusCode, AppError> {
-    if !check_totp(&payload.secret, &current.username, &payload.code)? {
+    let user = fetch_user(&pool, &current.id).await?;
+    if user.totp_secret.is_some() {
+        return Err(AppError::Conflict("MFA is already enabled".into()));
+    }
+    confirm_password(&user, &payload.password)?;
+    if !check_totp(&payload.secret, &user.username, &payload.code)? {
         return Err(AppError::BadRequest("invalid totp code".into()));
     }
 
     sqlx::query("UPDATE users SET totp_secret = ? WHERE id = ?")
         .bind(&payload.secret)
-        .bind(&current.id)
+        .bind(&user.id)
+        .execute(&pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+struct MfaDisableRequest {
+    password: String,
+    code: String,
+}
+
+async fn mfa_disable(
+    State(pool): State<SqlitePool>,
+    Extension(current): Extension<CurrentUser>,
+    Json(payload): Json<MfaDisableRequest>,
+) -> Result<StatusCode, AppError> {
+    let user = fetch_user(&pool, &current.id).await?;
+    let Some(secret) = &user.totp_secret else {
+        return Err(AppError::Conflict("MFA is not enabled".into()));
+    };
+    confirm_password(&user, &payload.password)?;
+    if !check_totp(secret, &user.username, &payload.code)? {
+        return Err(AppError::BadRequest("invalid totp code".into()));
+    }
+
+    sqlx::query("UPDATE users SET totp_secret = NULL WHERE id = ?")
+        .bind(&user.id)
         .execute(&pool)
         .await?;
 

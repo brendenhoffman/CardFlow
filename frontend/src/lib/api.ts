@@ -140,10 +140,18 @@ export interface SessionResponse {
 export interface MfaSetupResponse {
 	secret: string;
 	otpauth_url: string;
+	/** PNG, base64-encoded. */
+	qr_code: string;
 }
 
 export interface MfaVerifyRequest {
 	secret: string;
+	password: string;
+	code: string;
+}
+
+export interface MfaDisableRequest {
+	password: string;
 	code: string;
 }
 
@@ -301,12 +309,20 @@ export function logout(): Promise<void> {
 	return apiFetch('/auth/logout', { method: 'POST' });
 }
 
+export function getMe(): Promise<UserView> {
+	return apiFetch('/auth/me');
+}
+
 export function mfaSetup(): Promise<MfaSetupResponse> {
 	return apiFetch('/auth/mfa/setup', { method: 'POST' });
 }
 
 export function mfaVerify(payload: MfaVerifyRequest): Promise<void> {
 	return apiFetch('/auth/mfa/verify', withBody('POST', payload));
+}
+
+export function mfaDisable(payload: MfaDisableRequest): Promise<void> {
+	return apiFetch('/auth/mfa/disable', withBody('POST', payload));
 }
 
 // ---------------------------------------------------------------------------

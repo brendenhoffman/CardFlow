@@ -87,6 +87,14 @@ docker compose up -d
 
 Visit `http://localhost:8777` and follow the first-run setup screen to create your admin account. The JWT signing secret is generated automatically on first boot and persisted in the `cardflow-data` volume alongside the SQLite database, so both survive restarts and upgrades.
 
+### Two-factor authentication
+
+Turn it on under Settings → Two-factor authentication: scan the QR code with any authenticator app, then confirm with your password and a code. If you lose the authenticator, turn it off from the server:
+
+```sh
+docker exec cardflow-backend cardflow-backend reset-mfa <username>
+```
+
 ### Connecting claude.ai web to the MCP server
 
 The MCP server supports two ways to authenticate a connecting client:
